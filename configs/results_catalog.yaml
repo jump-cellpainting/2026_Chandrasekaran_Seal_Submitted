@@ -436,6 +436,14 @@ entries:
   - summary: data/processed/toxicity-pk-prediction/compound_no_source7/summary.json
     section: applications
     title: Predicting toxicity and pharmacokinetics from morphology and structure
+  - summary: data/processed/assay-endpoint-prediction/compound_no_source7/summary.json
+    section: applications
+    title: Predicting assay endpoints from morphology, structure and cell count
+    highlights:
+      - { key: n_trained, label: Assay endpoints trained }
+      - { key: median_auc_morphology, label: Median AUC (morphology) }
+      - { key: median_auc_fingerprint, label: Median AUC (fingerprint) }
+      - { key: median_auc_cell_count, label: Median AUC (cell count) }
   - summary: data/processed/polypharmacology/compound_no_source7/summary.json
     section: applications
     title: Dual-target compounds compared with single-target compounds

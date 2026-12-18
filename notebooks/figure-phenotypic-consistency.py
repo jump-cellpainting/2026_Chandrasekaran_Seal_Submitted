@@ -83,7 +83,7 @@ COMBINED_TITLE_FONTSIZE = 13
 VIEW_FIGSIZE_INCHES = {
     "profile_context_umaps": (8.0, 15.3),
     "cross_scaffold_moa_retrieval": (5.6, 5.4),
-    "ranked_targets_and_moas": (14.5, 10.0),
+    "ranked_targets_and_moas": (9.6, 7.5),
     "global_moa_map": (6.0, 5.4),
     "selected_moa_neighborhoods": (10.2, 6.8),
     "combined_global_moa_retrieval": (11.2, 5.4),
