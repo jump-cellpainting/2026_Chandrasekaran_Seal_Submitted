@@ -82,9 +82,19 @@ PK_LOG_SCALE_TARGETS = {"human_VDss_L_kg", "human_CL_mL_min_kg", "human_mrt", "h
 
 N_FOLDS = 5
 RANDOM_STATE = 42
-MODALITIES = ["morphology", "fingerprint", "combined"]
-MODALITY_COLORS = {"morphology": "#1f77b4", "fingerprint": "#2ca02c", "combined": "#d62728"}
-MODALITY_LABELS = {"morphology": "Morphology", "fingerprint": "Fingerprint", "combined": "Combined"}
+MODALITIES = ["morphology", "fingerprint", "combined", "cell_count"]
+MODALITY_COLORS = {
+    "morphology": "#1f77b4",
+    "fingerprint": "#2ca02c",
+    "combined": "#d62728",
+    "cell_count": "#9467bd",
+}
+MODALITY_LABELS = {
+    "morphology": "Morphology",
+    "fingerprint": "Fingerprint",
+    "combined": "Combined",
+    "cell_count": "Cell count",
+}
 
 app = typer.Typer()
 
@@ -162,6 +172,17 @@ def load_pk_data(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     return df
 
 
+def load_cell_counts(con: duckdb.DuckDBPyConnection) -> dict[str, float]:
+    """Load Metadata_median_cell_count per JCP2022 from compound_metadata."""
+    df = con.execute(
+        "SELECT Metadata_JCP2022 AS jcp, Metadata_median_cell_count AS cc "
+        "FROM compound_metadata WHERE Metadata_median_cell_count IS NOT NULL"
+    ).df()
+    cc = dict(zip(df["jcp"], df["cc"].astype(float)))
+    logger.info(f"Loaded median_cell_count: {len(cc):,} compounds")
+    return cc
+
+
 def load_morgan_fingerprints() -> dict[str, np.ndarray]:
     """Load precomputed Morgan fingerprints (2048-bit, radius 2) from npz.
 
@@ -186,16 +207,20 @@ def get_features_multi(
     matched_df: pd.DataFrame,
     value_col: str,
     fp_dict: dict[str, np.ndarray],
+    cellcount_dict: dict[str, float] | None = None,
 ) -> dict[str, tuple[np.ndarray, np.ndarray, list[str]]]:
-    """Extract features for morphology, fingerprint, and combined modalities.
+    """Extract features for morphology, fingerprint, combined, cell_count modalities.
 
     Uses the intersection of compounds with both morphology profiles and valid
-    fingerprints. All three modalities use the SAME compound set and ordering,
-    enabling direct fold-to-fold comparison.
+    fingerprints. All modalities use the SAME compound set and ordering,
+    enabling direct fold-to-fold comparison. The cell_count modality is a single
+    feature (median cell count); compounds missing it get NaN (HistGradientBoosting
+    handles NaN natively), keeping the compound set identical across modalities.
 
     Returns:
-        Dict with keys "morphology", "fingerprint", "combined", each mapping to
-        (X, y, jcp_ids) tuple. Empty dict if no compounds match.
+        Dict with keys "morphology", "fingerprint", "combined", and (if
+        cellcount_dict given) "cell_count", each mapping to (X, y, jcp_ids) tuple.
+        Empty dict if no compounds match.
     """
     profile_jcp = adata.obs["JCP2022"].values
     profile_idx = {k: i for i, k in enumerate(profile_jcp)}
@@ -224,6 +249,12 @@ def get_features_multi(
     # Combined
     X_combined = np.concatenate([X_morph, X_fp], axis=1)
 
+    # Cell count (single feature; NaN for compounds lacking it)
+    if cellcount_dict is not None:
+        X_cc = np.array(
+            [cellcount_dict.get(jcp, np.nan) for jcp in common_jcp], dtype=np.float32
+        ).reshape(-1, 1)
+
     # Labels/targets
     y = matched_idx.loc[common_jcp, value_col].values
     if value_col == "label":
@@ -240,14 +271,19 @@ def get_features_multi(
         X_morph = X_morph[valid_mask]
         X_fp = X_fp[valid_mask]
         X_combined = X_combined[valid_mask]
+        if cellcount_dict is not None:
+            X_cc = X_cc[valid_mask]
         y = y[valid_mask]
         common_jcp = [jcp for jcp, v in zip(common_jcp, valid_mask) if v]
 
-    return {
+    out = {
         "morphology": (X_morph, y, common_jcp),
         "fingerprint": (X_fp, y, common_jcp),
         "combined": (X_combined, y, common_jcp),
     }
+    if cellcount_dict is not None:
+        out["cell_count"] = (X_cc, y, common_jcp)
+    return out
 
 
 # =============================================================================
@@ -621,7 +657,10 @@ def plot_summary_bar(
 ) -> None:
     """Create summary bar chart comparing modalities and baseline."""
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    width = 0.2
+    # Center MODALITIES + a Baseline bar within each group
+    n_bars = len(MODALITIES) + 1
+    width = 0.8 / n_bars
+    center = (n_bars - 1) / 2
 
     # Classification summary
     ax = axes[0]
@@ -631,7 +670,7 @@ def plot_summary_bar(
     for i, modality in enumerate(MODALITIES):
         aucs = [classification_results[t][modality]["summary"]["model_auc_mean"] for t in tasks]
         stds = [classification_results[t][modality]["summary"]["model_auc_std"] for t in tasks]
-        offset = (i - 1.5) * width
+        offset = (i - center) * width
         ax.bar(
             x + offset,
             aucs,
@@ -643,7 +682,7 @@ def plot_summary_bar(
         )
 
     baseline_aucs = [classification_results[t]["morphology"]["summary"]["baseline_auc_mean"] for t in tasks]
-    ax.bar(x + 1.5 * width, baseline_aucs, width, label="Baseline", color="gray", alpha=0.7)
+    ax.bar(x + (len(MODALITIES) - center) * width, baseline_aucs, width, label="Baseline", color="gray", alpha=0.7)
 
     ax.axhline(y=0.5, color="gray", linestyle=":", alpha=0.5)
     ax.set_ylabel("AUC-ROC")
@@ -661,7 +700,7 @@ def plot_summary_bar(
     for i, modality in enumerate(MODALITIES):
         r2s = [regression_results[t][modality]["summary"]["model_r2_mean"] for t in targets]
         stds = [regression_results[t][modality]["summary"]["model_r2_std"] for t in targets]
-        offset = (i - 1.5) * width
+        offset = (i - center) * width
         ax.bar(
             x + offset,
             r2s,
@@ -673,7 +712,7 @@ def plot_summary_bar(
         )
 
     baseline_r2s = [regression_results[t]["morphology"]["summary"]["baseline_r2_mean"] for t in targets]
-    ax.bar(x + 1.5 * width, baseline_r2s, width, label="Baseline", color="gray", alpha=0.7)
+    ax.bar(x + (len(MODALITIES) - center) * width, baseline_r2s, width, label="Baseline", color="gray", alpha=0.7)
 
     ax.axhline(y=0, color="gray", linestyle=":", alpha=0.5)
     ax.set_ylabel("R²")
@@ -709,6 +748,7 @@ def generate_summary(
             "morphology": "Cell Painting profiles",
             "fingerprint": "Morgan ECFP4 (2048-bit, radius 2)",
             "combined": "Morphology + Fingerprint concatenation",
+            "cell_count": "Median cell count (single feature; viability baseline)",
         },
         "compound_matching": {
             "method": "Augmented metadata database (pre-matched via InChIKey)",
@@ -868,9 +908,10 @@ def main(
         adata = load_profiles(dataset, level="perturbation")
         logger.info(f"Loaded profiles: {adata.n_obs:,} compounds, {adata.n_vars:,} features")
 
-        # 2. Load Morgan fingerprints
+        # 2. Load Morgan fingerprints + cell counts
         logger.info("Loading Morgan fingerprints...")
         fp_dict = load_morgan_fingerprints()
+        cellcount_dict = load_cell_counts(metadata_con)
 
         # 3. Load labels from augmented database (already matched to JUMP)
         logger.info("\n=== Loading Labels from Database ===")
@@ -906,13 +947,18 @@ def main(
         matched_df.to_csv(output_dir / "matched_compounds.csv", index=False)
         logger.info(f"Saved: {output_dir / 'matched_compounds.csv'}")
 
+        # Save PK matched compounds (JCP + 5 endpoint values) so the regression
+        # compound set is reproducible independent of the DB going forward.
+        pk_df.to_csv(output_dir / "pk_matched_compounds.csv", index=False)
+        logger.info(f"Saved: {output_dir / 'pk_matched_compounds.csv'}")
+
         # 5. Classification tasks
         logger.info("\n=== Classification Models ===")
         classification_results = {}
 
         for task_name, task_matched in [("DICT", dict_matched), ("DILI", dili_matched), ("MitoTox", mitotox_matched)]:
             logger.info(f"\n--- {task_name} ---")
-            modality_features = get_features_multi(adata, task_matched, "label", fp_dict)
+            modality_features = get_features_multi(adata, task_matched, "label", fp_dict, cellcount_dict)
             if not modality_features:
                 logger.warning(f"No {task_name} compounds matched, skipping")
                 continue
@@ -963,7 +1009,7 @@ def main(
                 logger.warning(f"No PK compounds for {target}, skipping")
                 continue
 
-            modality_features = get_features_multi(adata, pk_target, target, fp_dict)
+            modality_features = get_features_multi(adata, pk_target, target, fp_dict, cellcount_dict)
             if not modality_features:
                 logger.warning(f"No valid compounds for {target}, skipping")
                 continue

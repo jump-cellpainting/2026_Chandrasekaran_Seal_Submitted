@@ -28,6 +28,7 @@ rule srijit:
         f"data/processed/activity-cliffs-phenoseeker/{DEFAULT_DATASET}/summary.json",
         f"data/processed/sar-vignette/{DEFAULT_DATASET}/{DEFAULT_PREPROCESSING}/summary.json",
         f"data/processed/toxicity-pk-prediction/{DEFAULT_DATASET}/summary.json",
+        f"data/processed/assay-endpoint-prediction/{DEFAULT_DATASET}/summary.json",
         f"data/processed/commercial-compounds/summary.json",
         f"data/processed/mitotox-analysis/{DEFAULT_DATASET}/summary.json",
         "data/processed/mmp9-inhibitors/summary.json",
@@ -264,6 +265,43 @@ rule srijit_2_38:
         "logs/srijit/2.38-mmp9-inhibitors.log"
     shell:
         "pixi run python {input.script} 2>&1 | tee {log}"
+
+
+# =============================================================================
+# 2.39: Assay Endpoint Prediction
+# =============================================================================
+
+rule srijit_2_39:
+    """Predict ToxCast, ChEMBL and Moshkov assay endpoints per feature set.
+
+    Compares morphology, Morgan fingerprints, their combination, and median
+    cell count as a viability baseline, and draws the AUC survival curves.
+
+    The Moshkov assay matrix and metadata are not in team S3. Without them in
+    data/external the ToxCast and ChEMBL endpoints still run and the Moshkov
+    panel is empty; see load_moshkov_endpoints in the script.
+    """
+    input:
+        metadata_db="data/interim/jump_metadata_augmented.duckdb",
+        profiles=f"data/interim/anndata/{DEFAULT_DATASET}_perturbation.h5ad",
+        morgan_fp="data/interim/compound_featurization/morgan_fp.npz",
+        chembl_targets="data/external/targetannotations_singleproteins_jumpcompounds_all_5.csv",
+        script="notebooks/2.39-seal-assay-endpoint-prediction.py",
+    output:
+        summary=f"data/processed/assay-endpoint-prediction/{DEFAULT_DATASET}/summary.json",
+    params:
+        dataset=DEFAULT_DATASET,
+    log:
+        f"logs/srijit/2.39-assay-endpoint-prediction/{DEFAULT_DATASET}.log"
+    # One sequential process; HistGradientBoosting parallelises over these
+    # threads via OpenMP. Capping OMP to one thread here costs about 13 hours.
+    threads: 6
+    resources:
+        mem_mb=96000
+    priority: 10  # long: start it as soon as its inputs exist
+    shell:
+        "pixi run -e cheminformatics python {input.script} "
+        "--dataset {params.dataset} 2>&1 | tee {log}"
 
 
 # =============================================================================
