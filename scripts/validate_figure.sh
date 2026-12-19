@@ -143,7 +143,8 @@ if rendered:
     if lettered:
         raise SystemExit(f"legend.md names manuscript panel letters, which drift; key panels by position: {lettered}")
     headings = re.findall(r"^## .*$", legend_text, flags=re.MULTILINE)
-    sections = re.findall(r"^## .*\(`([^`]+)`\)\s*$", legend_text, flags=re.MULTILINE)
+    # \x60 is a backtick; writing one literally breaks this heredoc under bash 3.2
+    sections = re.findall(r"^## .*\(\x60([^\x60]+)\x60\)\s*$", legend_text, flags=re.MULTILINE)
     if len(sections) != len(headings):
         raise SystemExit(f"every legend.md section must name its file in backticks: {entry_dir}")
     if sorted(sections) != rendered:
